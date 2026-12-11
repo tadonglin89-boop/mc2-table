@@ -314,6 +314,12 @@ h4{margin:18px 0 8px;font-size:14px;color:var(--gold)}
 .castrow .nm{font-weight:800;font-size:16px;min-width:70px}
 .castrow .where{flex:1;font-size:12.5px;line-height:1.5}
 .castrow .cnt{font-size:11px;color:var(--muted);text-align:right;white-space:nowrap}
+.castrow .tgt{font-size:13px;font-weight:700;color:var(--gold);white-space:nowrap;text-align:right;min-width:70px}
+.castrow .tgt small{color:var(--muted);font-weight:400}
+.salesbar{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 12px;background:var(--panel);border:1px solid var(--gold);border-radius:12px;padding:8px 12px;margin-bottom:10px}
+.salesbar .big{color:var(--gold);font-size:24px;font-weight:900}
+.salesbar small{color:var(--muted);font-size:11.5px;width:100%}
+.salesbar .miss{color:var(--amber)}
 .state{font-size:11px;padding:2px 8px;border-radius:99px;white-space:nowrap}
 .state.free{background:#24323a;color:#8fd3ff}
 .state.busy{background:var(--violet);color:#000}
@@ -442,7 +448,7 @@ async function loadFirebase() {
 
 /* ============ 状態 ============ */
 let DB = null;
-const S = { config: null, tables: {}, logs: {}, history: {}, shift: {} };
+const S = { config: null, tables: {}, logs: {}, history: {}, shift: {}, sales: null };
 let shiftEdit = false;   // キャスト画面で出勤を編集中か
 let tab = LS.get('tab', 'board');
 let sheet = null;        // {tid, pick, form, q}
@@ -631,6 +637,18 @@ const shiftSet = () => !!ownShiftIds().length;
 // 系列店ヘルプは出勤登録に関係なく毎日選べる
 const onShift = cid => cid.startsWith('h_') || !shiftSet() || !!S.shift[cid];
 const shiftCasts = () => activeCasts().filter(c => onShift(c.id));
+/* ---- 売上目標（出勤メンバーの中央値×1.43 の合計 ÷ 女の子の売上比率） ---- */
+const salesMed = () => (S.sales && S.sales.med) || {};
+const salesRatio = () => (S.sales && +S.sales.ratio) || 0.55;
+const castTarget = c => { const v = salesMed()[normName(c.name)]; return v == null ? null : +v; };
+function normName(n) { return String(n || '').normalize('NFKC').replace(/\s+/g, ''); }
+const yen = n => '¥' + Math.round(n).toLocaleString('ja-JP');
+function salesTarget() {
+  const own = shiftCasts().filter(c => !isHelp(c));
+  let sum = 0; const missing = [];
+  own.forEach(c => { const v = castTarget(c); if (v == null) missing.push(c.name); else sum += v; });
+  return { sum, total: sum / salesRatio(), missing, n: own.length };
+}
 // 席の開始は5分刻み：押した時刻に一番近い0分・5分にそろえる
 const round5 = t => Math.round(t / 300000) * 300000;
 
@@ -860,6 +878,20 @@ const A = {
     DB.set('config', cfg);
     log(null, '設定を変更');
     toast('設定を保存しました（全端末に反映）');
+  },
+  saveSales() {
+    const med = {}, bad = [];
+    $('#s-sales').value.split('\n').map(x => x.trim()).filter(Boolean).forEach(line => {
+      const m = line.normalize('NFKC').match(/^(.+?)[,\s\t]+[¥]?([\d,]+)\s*円?$/);
+      if (!m) return bad.push(line);
+      med[normName(m[1])] = +m[2].replace(/,/g, '');
+    });
+    if (bad.length) return toast('読めない行があります: ' + bad.slice(0, 3).join(' / '), 'warn');
+    const ratio = +$('#s-ratio').value;
+    if (!(ratio > 0 && ratio <= 1)) return toast('割る数は 0〜1 の数字にしてください（例 0.55）', 'warn');
+    DB.set('sales', { med, ratio, period: $('#s-period').value.trim(), by: staff, at: DB.now() });
+    log(null, '売上目標を変更');
+    toast('売上目標を保存しました（全端末に反映）');
   },
   saveStaff() { const v = $('#s-staff').value.trim(); if (!v) return; staff = v; LS.set('staff', v); toast('名前を変更しました'); render(); },
   sound(on) { LS.set('sound', on); if (on) { unlockAudio(); beep('warn'); } render(); },
@@ -1193,6 +1225,7 @@ function viewShiftEdit() {
 }
 function viewCastShell() {
   return `<div class="shiftbar"><b>本日の出勤</b><span>${shiftSet() ? ownShiftIds().length + '名' : '未登録'}</span><button class="btn sm ${shiftSet() ? '' : 'gold'}" onclick="A.shiftEdit(true)">出勤を${shiftSet() ? '変更' : '登録'}</button></div>
+  <div id="salesBar"></div>
   <input class="search" placeholder="キャスト名で検索" value="${esc(castQuery)}" oninput="A.castQ(this)">
   <div class="list" id="castList"></div>
   <p class="help"><span class="lbl l-hon">本</span>本指名 <span class="lbl l-jon">場</span>場内指名（いま入っている卓）／ 右側は本日の累計（本指名組数・場内指名数）</p>`;
@@ -1206,6 +1239,7 @@ function todayCounts() {
 }
 function renderCastList() {
   const el = $('#castList'); if (!el) return;
+  renderSalesBar();
   const cnt = todayCounts(), q = castQuery.trim();
   const rows = shiftCasts().filter(c => !q || c.name.includes(q)).map(c => ({ c, w: castWhere(c.id), n: cnt[c.id] || { hon: 0, jon: 0 } }));
   const named = w => w.hon.length || w.jon.length;
@@ -1214,7 +1248,19 @@ function renderCastList() {
     <span class="nm">${esc(c.name)}</span>
     <span class="state ${named(w) ? 'busy' : 'free'}">${named(w) ? '指名卓あり' : '－'}</span>
     <span class="where">${w.hon.length ? `<span class="lbl l-hon">本</span>${esc(w.hon.join(','))} ` : ''}${w.jon.length ? `<span class="lbl l-jon">場</span>${esc(w.jon.join(','))}` : ''}</span>
+    ${hasSales() && !isHelp(c) ? `<span class="tgt">${castTarget(c) == null ? '<small>データなし</small>' : yen(castTarget(c))}</span>` : ''}
     <span class="cnt">本 ${n.hon}<br>場 ${n.jon}</span></div>`).join('') || '<div class="li"><span class="m none">キャストが未登録です（設定タブで登録）</span></div>';
+}
+
+const hasSales = () => Object.keys(salesMed()).length > 0;
+function renderSalesBar() {
+  const el = $('#salesBar'); if (!el) return;
+  if (!hasSales()) { el.innerHTML = ''; return; }
+  if (!shiftSet()) { el.innerHTML = `<div class="salesbar"><b>本日の売上目標</b><span class="none">出勤を登録すると表示されます</span></div>`; return; }
+  const t = salesTarget();
+  el.innerHTML = `<div class="salesbar"><b>本日の売上目標</b><span class="big">${yen(t.total)}</span>
+    <small>女の子合計 ${yen(t.sum)} ÷ ${salesRatio()}（${t.n}名）${S.sales.period ? '・基準 ' + esc(S.sales.period) : ''}</small>
+    ${t.missing.length ? `<small class="miss">データなし（0円で計算）：${esc(t.missing.join('・'))}</small>` : ''}</div>`;
 }
 
 /* ---- 成績（女の子ごとの場内率・本指名） ---- */
@@ -1321,6 +1367,14 @@ function viewSet() {
   <button class="btn wide" style="margin-top:8px" onclick="A.editMap()">席配置（テーブルマップ）を編集</button>
   <button class="btn wide" style="margin-top:8px" onclick="A.loadMC2()">卓・席配置を MC2 標準に戻す</button>
   <p class="help">卓名の最後に「″」を付けると分割席（例：T2″ は T2 の分割席）。分割席は、テーブル画面の「繁忙日モード」をONにすると全端末のマップに出ます（OFFでも親の卓の画面から開けます）。</p>
+  <h4>売上目標（全端末に反映）</h4>
+  <p class="help">キャスト画面に「本日の売上目標」＝ 出勤メンバーの目標額の合計 ÷ 割る数 を表示します。目標額は「出勤日の売上の中央値 × 1.43（会計額）」。</p>
+  <div class="field"><label>キャストごとの目標額（1行に「名前,金額」）</label><textarea id="s-sales" rows="10" placeholder="らん,53291&#10;ひまり,50395">${esc(Object.entries(salesMed()).map(([n, v]) => n + ',' + v).join('\n'))}</textarea></div>
+  <div class="two">
+    <div class="field"><label>割る数（女の子の売上 ÷ 店の売上）</label><input id="s-ratio" type="number" step="0.01" value="${salesRatio()}"></div>
+    <div class="field"><label>基準にした期間（メモ）</label><input id="s-period" value="${esc((S.sales && S.sales.period) || '')}" placeholder="例：9/1〜12/10"></div>
+  </div>
+  <button class="btn gold wide" onclick="A.saveSales()">売上目標を保存</button>
   <h4>接続</h4>
   <p class="help">モード：${DB.mode === 'demo' ? 'デモ（この端末のみ）' : 'Firebase リアルタイム同期'}<br>同じ「店舗コード」でログインした端末どうしで共有されます。</p>
   <p style="font-size:18px;font-weight:800;color:var(--gold);margin:6px 0">店舗ID ${storeId(LS.get('code', ''))}</p>
@@ -1408,6 +1462,7 @@ async function boot() {
     return viewLogin('接続できませんでした：' + e.message);
   }
   DB.onConn(ok => { online = ok; setConn(); });
+  DB.on('sales', v => { S.sales = v || null; if (tab === 'cast') renderCastList(); });
   DB.on('config', v => {
     if (!v) { DB.set('config', DEFAULT_CONFIG()); return; }
     S.config = normConfig(v); subscribeBiz(); render();
