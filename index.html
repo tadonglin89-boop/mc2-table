@@ -658,6 +658,8 @@ const salesRatio = () => (S.sales && +S.sales.ratio) || 0.55;
 const castTarget = c => { const v = salesMed()[normName(c.name)]; return v == null ? null : +v; };
 function normName(n) { return String(n || '').normalize('NFKC').replace(/\s+/g, ''); }
 const yen = n => '¥' + Math.round(n).toLocaleString('ja-JP');
+// 集計欄用：100万円以上は「1,178.1万」のように万円単位で短く
+const yenShort = n => Math.abs(n) >= 1000000 ? '¥' + (Math.round(n / 1000) / 10).toLocaleString('ja-JP', { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + '万' : yen(n);
 function salesTarget() {
   const own = shiftCasts().filter(c => !isHelp(c));
   let sum = 0; const missing = [];
@@ -1416,8 +1418,8 @@ function renderSalesBody(onlyIfReady) {
   const sumA = done.reduce((a, r) => a + r.actual, 0), sumT = done.reduce((a, r) => a + (r.target || 0), 0);
   const hit = done.filter(r => r.target && r.actual >= r.target).length;
   el.innerHTML = `<div class="stats">
-    <div class="stat"><small>実績合計</small><b>${yen(sumA)}</b></div>
-    <div class="stat"><small>目標合計</small><b>${yen(sumT)}</b></div>
+    <div class="stat"><small>実績合計</small><b>${yenShort(sumA)}</b></div>
+    <div class="stat"><small>目標合計</small><b>${yenShort(sumT)}</b></div>
     <div class="stat"><small>達成率</small><b>${pct(sumA, sumT)}</b></div>
     <div class="stat"><small>1日平均</small><b>${done.length ? yen(sumA / done.length) : '－'}</b></div>
     <div class="stat"><small>目標達成日</small><b>${hit}/${done.length}日</b></div></div>
