@@ -898,10 +898,10 @@ const A = {
     const med = {}, bad = [];
     $('#s-sales').value.split('\n').map(x => x.trim()).filter(Boolean).forEach(line => {
       const m = line.normalize('NFKC').match(/^(.+?)[,\s\t]+[¥]?([\d,]+)\s*円?$/);
-      if (!m) return bad.push(line);
+      if (!m || /^\d{4}[-\/]\d/.test(m[1])) return bad.push(line);
       med[normName(m[1])] = +m[2].replace(/,/g, '');
     });
-    if (bad.length) return toast('読めない行があります: ' + bad.slice(0, 3).join(' / '), 'warn');
+    if (bad.length) return toast('読めない行があります（過去の実績は下の「売上実績を取り込む」へ）: ' + bad.slice(0, 2).join(' / '), 'warn');
     const ratio = +$('#s-ratio').value;
     if (!(ratio > 0 && ratio <= 1)) return toast('割る数は 0〜1 の数字にしてください（例 0.55）', 'warn');
     DB.set('sales', { med, ratio, period: $('#s-period').value.trim(), by: staff, at: DB.now() });
@@ -956,8 +956,11 @@ const A = {
       upd[m[1] + '-' + pad(+m[2]) + '-' + pad(+m[3])] = { actual: +p[1], target: +p[2] || null, n: p[3] ? +p[3] : null, by: staff + '(取込)', at: DB.now() };
     });
     if (bad.length) return toast('読めない行があります: ' + bad.slice(0, 2).join(' / '), 'warn');
-    if (!Object.keys(upd).length) return;
-    if (!confirm(`${Object.keys(upd).length}日分の売上実績を取り込みます（同じ日付は上書き）`)) return;
+    if (!Object.keys(upd).length) return toast('取り込む行がありません', 'warn');
+    // 確認ダイアログが出ない端末でも使えるよう、2回押しで確定
+    const btn = $('#s-daily-btn'), n = Object.keys(upd).length;
+    if (btn && btn.dataset.armed !== String(n)) { btn.dataset.armed = n; btn.textContent = `${n}日分を取り込む（もう一度押して確定）`; btn.classList.add('gold'); return; }
+    if (btn) { btn.dataset.armed = ''; btn.textContent = '売上実績を取り込む'; btn.classList.remove('gold'); }
     DB.update('daily', upd);
     log(null, `売上実績を${Object.keys(upd).length}日分取込`);
     toast(`${Object.keys(upd).length}日分を取り込みました`);
@@ -1538,7 +1541,7 @@ function viewSet() {
   <button class="btn gold wide" onclick="A.saveSales()">売上目標を保存</button>
   ${S.sales && S.sales.at ? `<p class="help">最終更新：${new Date(S.sales.at).toLocaleDateString('ja-JP')}（${esc(S.sales.by || '')}）・月1回の更新目安</p>` : ''}
   <div class="field" style="margin-top:10px"><label>過去の売上実績をまとめて取り込む（1行に「日付,実績,目標,出勤人数」）</label><textarea id="s-daily" rows="4" placeholder="2026-12-10,382700,553380,14"></textarea></div>
-  <button class="btn wide" onclick="A.importDaily()">売上実績を取り込む</button>
+  <button class="btn wide" id="s-daily-btn" onclick="A.importDaily()">売上実績を取り込む</button>
   <h4>接続</h4>
   <p class="help">モード：${DB.mode === 'demo' ? 'デモ（この端末のみ）' : 'Firebase リアルタイム同期'}<br>同じ「店舗コード」でログインした端末どうしで共有されます。</p>
   <p style="font-size:18px;font-weight:800;color:var(--gold);margin:6px 0">店舗ID ${storeId(LS.get('code', ''))}</p>
