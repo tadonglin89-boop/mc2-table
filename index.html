@@ -498,16 +498,26 @@ const MC2_LAYOUT = () => ({
 });
 const MC2_TABLE_LIST = () => MC2_TABLES.map(([id, name]) => ({ id, name }));
 // 名前の末尾が ″ / '' / " / ' で、それを除いた名前の卓があれば「分割席」
+// 卓番号の末尾が A / B の卓（例：T2A・T2B）。A は常に表示、B は繁忙日モードのときだけ追加で表示
+const tkey = n => String(n || '').normalize('NFKC').replace(/\s+/g, '').toUpperCase();
+const abOf = t => { const m = tkey(t.name).match(/^(.*\d)[-ー]?([AB])$/); return m ? { base: m[1], ab: m[2] } : null; };
 function parentOf(t) {
+  const ab = abOf(t);
+  if (ab) {
+    if (ab.ab !== 'B') return null;
+    const p = C().tables.find(x => x.id !== t.id && (tkey(x.name) === ab.base + 'A' || tkey(x.name) === ab.base || (abOf(x) && abOf(x).base === ab.base && abOf(x).ab === 'A')));
+    return p ? p.id : null;
+  }
   const m = t.name.match(/^(.+?)(″|''|"|')$/); if (!m) return null;
   const p = C().tables.find(x => x.name === m[1]); return p ? p.id : null;
 }
 const subsOf = tid => C().tables.filter(t => parentOf(t) === tid);
 // 分割席は「繁忙日モード」（全端末共通）がONのとき、または使用中のときだけ表示
 // 「繁忙日のみ」の卓：設定で個別に指定（未指定の古いデータは名前の末尾″で判断）
-const busyOnly = t => t.busyOnly != null ? !!t.busyOnly : /(″|''|"|')$/.test(t.name);
+// A/B の卓は名前で自動（A＝常時・B＝繁忙日のみ）。それ以外は設定のチェックで決める
+const busyOnly = t => { const ab = abOf(t); if (ab) return ab.ab === 'B'; return t.busyOnly != null ? !!t.busyOnly : /(″|''|"|')$/.test(t.name); };
 const visibleTable = t => !busyOnly(t) || sess(t.id) || C().busy;
-const tableRow = t => `<div class="trow" data-id="${t.id || ''}"><input class="tn" value="${esc(t.name || '')}" placeholder="卓名"><label class="tb"><input type="checkbox" ${t.id && busyOnly(t) ? 'checked' : ''}>繁忙日のみ</label><button class="btn sm" onclick="A.moveRow(this,-1)">↑</button><button class="btn sm" onclick="A.moveRow(this,1)">↓</button><button class="btn sm" onclick="this.closest('.trow').remove()">✕</button></div>`;
+const tableRow = t => { const ab = t.name ? abOf(t) : null; return `<div class="trow" data-id="${t.id || ''}"><input class="tn" value="${esc(t.name || '')}" placeholder="卓名"><label class="tb" ${ab ? `title="${ab.ab === 'B' ? 'B卓は自動で繁忙日のみ' : 'A卓は常に表示'}"` : ''}><input type="checkbox" ${t.id && busyOnly(t) ? 'checked' : ''} ${ab ? 'disabled' : ''}>${ab ? (ab.ab === 'B' ? '繁忙日のみ(B)' : '常時(A)') : '繁忙日のみ'}</label><button class="btn sm" onclick="A.moveRow(this,-1)">↑</button><button class="btn sm" onclick="A.moveRow(this,1)">↓</button><button class="btn sm" onclick="this.closest('.trow').remove()">✕</button></div>`; };
 const tableEditor = list => `<div id="s-tables">${list.map(tableRow).join('')}</div>`;
 const DEFAULT_CONFIG = () => ({
   tables: MC2_TABLE_LIST(),
@@ -1536,7 +1546,8 @@ function viewSet() {
   <h4>店舗共通の設定（全端末に反映）</h4>
   <div class="field"><label>テーブル（上から表示順・名前を変えても席の位置はそのまま）</label>${tableEditor(c.tables)}
     <button class="btn sm" onclick="A.addTableRow()">＋ 卓を追加</button>
-    <p class="help">「繁忙日のみ」に✓を入れた卓は、テーブル画面の「繁忙日モード」がONのときだけマップ・一覧に出ます（使用中の卓はOFFでも出たまま）。変更したら下の「店舗設定を保存」を押してください。</p></div>
+    <p class="help">卓番号の最後が「A」「B」の卓（例：T2A・T2B）は自動で、A＝いつも表示、B＝繁忙日モードのときだけ追加で表示になります。B は繁忙日モードOFFでも A の卓の画面から開けます。</p>
+    <p class="help">それ以外の卓で「繁忙日のみ」に✓を入れた卓は、テーブル画面の「繁忙日モード」がONのときだけマップ・一覧に出ます（使用中の卓はOFFでも出たまま）。変更したら下の「店舗設定を保存」を押してください。</p></div>
   <div class="field"><label>在籍キャスト（1行に1名・上から表示順）</label><textarea id="s-casts" rows="10" placeholder="あい&#10;みく&#10;れな">${esc(activeCasts().filter(x => !isHelp(x)).map(x => x.name).join('\n'))}</textarea>
     <p class="help">系列店のヘルプ枠（HALOヘルプ1〜4・CEJOURヘルプ1〜3）は自動で入っています。</p>
     <p class="help">名前を消しても過去の記録は残ります。名前を変えると別人扱いになります。</p></div>
