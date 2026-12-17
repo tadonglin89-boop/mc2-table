@@ -354,6 +354,11 @@ table.rk td.n{text-align:right;font-variant-numeric:tabular-nums}
 .toast.warn{background:var(--amber);color:#000}
 .toast.over{background:var(--red);color:#fff}
 .help{font-size:12px;color:var(--muted);margin:4px 0 0}
+.trow{display:flex;align-items:center;gap:6px;margin-bottom:6px}
+.trow .tn{flex:1;min-width:0}
+.trow .tb{display:flex;align-items:center;gap:4px;font-size:13px;white-space:nowrap;padding:6px 8px;border-radius:8px;border:1px solid #444;color:var(--muted);margin:0}
+.trow .tb input{width:20px;height:20px;margin:0}
+.trow .tb:has(input:checked){border-color:var(--violet);color:var(--violet);font-weight:700}
 @media (min-width:900px){.grid{grid-template-columns:repeat(auto-fill,minmax(200px,1fr))}.card{min-height:150px}}
 @media (max-width:380px){.stats{grid-template-columns:repeat(2,1fr)}}
 </style>
@@ -499,7 +504,11 @@ function parentOf(t) {
 }
 const subsOf = tid => C().tables.filter(t => parentOf(t) === tid);
 // 分割席は「繁忙日モード」（全端末共通）がONのとき、または使用中のときだけ表示
-const visibleTable = t => !parentOf(t) || sess(t.id) || C().busy;
+// 「繁忙日のみ」の卓：設定で個別に指定（未指定の古いデータは名前の末尾″で判断）
+const busyOnly = t => t.busyOnly != null ? !!t.busyOnly : /(″|''|"|')$/.test(t.name);
+const visibleTable = t => !busyOnly(t) || sess(t.id) || C().busy;
+const tableRow = t => `<div class="trow" data-id="${t.id || ''}"><input class="tn" value="${esc(t.name || '')}" placeholder="卓名"><label class="tb"><input type="checkbox" ${t.id && busyOnly(t) ? 'checked' : ''}>繁忙日のみ</label><button class="btn sm" onclick="A.moveRow(this,-1)">↑</button><button class="btn sm" onclick="A.moveRow(this,1)">↓</button><button class="btn sm" onclick="this.closest('.trow').remove()">✕</button></div>`;
+const tableEditor = list => `<div id="s-tables">${list.map(tableRow).join('')}</div>`;
 const DEFAULT_CONFIG = () => ({
   tables: MC2_TABLE_LIST(),
   casts: (DB && DB.mode === 'demo' ? ['あい','みく','れな','ゆな','さき','まりあ','ひな','りこ'] : []).map((n, i) => ({ id: 'c' + (i + 1), name: n, active: true })),
@@ -880,9 +889,12 @@ const A = {
   // --- 設定 ---
   saveSettings() {
     const c = C();
-    const tnames = $('#s-tables').value.split('\n').map(x => x.trim()).filter(Boolean);
+    const rows = [...document.querySelectorAll('#s-tables .trow')].map(r => ({ id: r.dataset.id, name: r.querySelector('.tn').value.trim(), busyOnly: r.querySelector('.tb input').checked })).filter(r => r.name);
+    const tnames = rows.map(r => r.name);
+    if (!rows.length) return toast('卓が1つもありません', 'warn');
     if (new Set(tnames).size !== tnames.length) return toast('卓名が重複しています', 'warn');
-    const tables = tnames.map(n => (c.tables.find(t => t.name === n) || { id: rid('t'), name: n }));
+    // 名前を変えても同じ卓（席配置・使用中の時間はそのまま）
+    const tables = rows.map(r => ({ id: r.id || rid('t'), name: r.name, busyOnly: r.busyOnly }));
     const removed = c.tables.filter(t => !tables.some(x => x.id === t.id) && sess(t.id));
     if (removed.length) return toast(`使用中の卓は削除できません: ${removed.map(t => t.name).join(',')}`, 'warn');
     const cnames = $('#s-casts').value.split('\n').map(x => x.trim()).filter(Boolean);
@@ -983,13 +995,18 @@ const A = {
   busy() {
     const on = !C().busy;
     if (!on) {
-      const used = C().tables.filter(t => parentOf(t) && sess(t.id));
+      const used = C().tables.filter(t => busyOnly(t) && sess(t.id));
       if (used.length && !confirm(`${used.map(t => t.name).join('・')} が使用中です。退店するまでは表示されたままになります。繁忙日モードをOFFにしますか？`)) return;
     }
     DB.set('config/busy', on);
-    log(null, `繁忙日モード ${on ? 'ON（″席を開放）' : 'OFF'}`);
-    toast(on ? '繁忙日モードON：″の席が全端末で選べます' : '繁忙日モードOFF');
+    log(null, `繁忙日モード ${on ? 'ON（繁忙日のみの卓を開放）' : 'OFF'}`);
+    toast(on ? '繁忙日モードON：繁忙日のみの卓が全端末で選べます' : '繁忙日モードOFF');
   },
+  moveRow(btn, d) {
+    const r = btn.closest('.trow'), o = d < 0 ? r.previousElementSibling : r.nextElementSibling;
+    if (o) d < 0 ? o.before(r) : o.after(r);
+  },
+  addTableRow() { $('#s-tables').insertAdjacentHTML('beforeend', tableRow({})); const ins = $('#s-tables').querySelectorAll('.tn'); ins[ins.length - 1].focus(); },
   fit() { LS.set('mapFit', !LS.get('mapFit', false)); render(); },
   portraitOk() { document.body.classList.add('np'); },
   landscape() {
@@ -1003,7 +1020,7 @@ const A = {
     DB.update('config', { tables: keep, layout: MC2_LAYOUT() });
     log(null, '卓・席配置を MC2 標準に戻した');
     toast('MC2 標準の卓・席配置を読み込みました');
-    const s = $('#s-tables'); if (s) s.value = keep.map(t => t.name).join('\n');
+    const s = $('#s-tables'); if (s) s.outerHTML = tableEditor(keep);
   },
 
   // --- 席配置の編集 ---
@@ -1094,7 +1111,7 @@ function setConn() {
 
 function viewBoard() {
   const now = DB.now(), mode = LS.get('view', 'map');
-  const ts = C().tables.filter(visibleTable), mainCount = C().tables.filter(t => !parentOf(t)).length;
+  const ts = C().tables.filter(visibleTable), mainCount = C().tables.filter(t => !busyOnly(t)).length;
   let used = 0, guests = 0, over = 0;
   ts.forEach(t => { const s = sess(t.id); if (s) { used++; guests += +s.guests || 0; const st = stageOf(s, now); if (st === 'over' || st === 'warn' || st === 'nego') over++; } });
   const namedTables = ts.filter(t => { const s = sess(t.id); return s && kindOf(s) !== 'k-free'; }).length;  // 本指名・場内のある卓
@@ -1517,7 +1534,9 @@ function viewSet() {
   <div class="seg"><button class="${LS.get('sound', true) ? 'on' : ''}" onclick="A.sound(true)">ON</button><button class="${LS.get('sound', true) ? '' : 'on'}" onclick="A.sound(false)">OFF</button></div>
   <p class="help">残り${c.warnMin}分（フラワー）・残り${c.negoMin}分（交渉）・時間超過で音・バイブ・画面通知が出ます。iPhoneは消音スイッチOFF＆一度画面をタップしてから有効になります。</p>
   <h4>店舗共通の設定（全端末に反映）</h4>
-  <div class="field"><label>テーブル（1行に1卓・上から表示順）</label><textarea id="s-tables" rows="8">${esc(c.tables.map(t => t.name).join('\n'))}</textarea></div>
+  <div class="field"><label>テーブル（上から表示順・名前を変えても席の位置はそのまま）</label>${tableEditor(c.tables)}
+    <button class="btn sm" onclick="A.addTableRow()">＋ 卓を追加</button>
+    <p class="help">「繁忙日のみ」に✓を入れた卓は、テーブル画面の「繁忙日モード」がONのときだけマップ・一覧に出ます（使用中の卓はOFFでも出たまま）。変更したら下の「店舗設定を保存」を押してください。</p></div>
   <div class="field"><label>在籍キャスト（1行に1名・上から表示順）</label><textarea id="s-casts" rows="10" placeholder="あい&#10;みく&#10;れな">${esc(activeCasts().filter(x => !isHelp(x)).map(x => x.name).join('\n'))}</textarea>
     <p class="help">系列店のヘルプ枠（HALOヘルプ1〜4・CEJOURヘルプ1〜3）は自動で入っています。</p>
     <p class="help">名前を消しても過去の記録は残ります。名前を変えると別人扱いになります。</p></div>
@@ -1532,7 +1551,7 @@ function viewSet() {
   <button class="btn gold wide" onclick="A.saveSettings()">店舗設定を保存</button>
   <button class="btn wide" style="margin-top:8px" onclick="A.editMap()">席配置（テーブルマップ）を編集</button>
   <button class="btn wide" style="margin-top:8px" onclick="A.loadMC2()">卓・席配置を MC2 標準に戻す</button>
-  <p class="help">卓名の最後に「″」を付けると分割席（例：T2″ は T2 の分割席）。分割席は、テーブル画面の「繁忙日モード」をONにすると全端末のマップに出ます（OFFでも親の卓の画面から開けます）。</p>
+  <p class="help">卓名の最後に「″」を付けると、その卓の画面から分割席として開けます（例：T2″ は T2 の分割席）。</p>
   <h4>売上目標（全端末に反映）</h4>
   <p class="help">キャスト画面に「本日の売上目標」＝ 出勤メンバーの目標額の合計 ÷ 割る数 を表示します。目標額は「出勤日の売上の中央値 × 1.43（会計額）」。</p>
   <div class="field"><label>キャストごとの目標額（1行に「名前,金額」）</label><textarea id="s-sales" rows="10" placeholder="らん,53291&#10;ひまり,50395">${esc(Object.entries(salesMed()).map(([n, v]) => n + ',' + v).join('\n'))}</textarea></div>
