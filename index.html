@@ -435,10 +435,6 @@ function makeLocalStore(root) {
     incr(p, d) { setIn(p, (get(p) || 0) + d); save(); return Promise.resolve(); },
     // 子キー（営業日）が from〜to の範囲だけを1回読む
     range(p, from, to) { const o = get(p) || {}, r = {}; for (const k in o) if (k >= from && k <= to) r[k] = o[k]; return Promise.resolve(clone(r)); },
-    // 店舗コード変更：この店舗のデータを丸ごと別の店舗キーへ写す
-    readRoot(other) { try { return Promise.resolve(JSON.parse(localStorage.getItem('mc2demo:' + other)) || null); } catch (e) { return Promise.resolve(null); } },
-    writeRoot(other, v) { localStorage.setItem('mc2demo:' + other, JSON.stringify(v)); return Promise.resolve(); },
-    readAll: () => Promise.resolve(clone(tree)),
     onConn(cb) { cb(true); }
   };
 }
@@ -457,9 +453,6 @@ function makeFbStore(db, root) {
     incr: (p, d) => r(p).transaction(v => (v || 0) + d).catch(fail),  // 同時押しでも取りこぼさない
     // 子キー（営業日）が from〜to の範囲だけを1回読む
     range: (p, from, to) => r(p).orderByKey().startAt(from).endAt(to).once('value').then(s => s.val() || {}),
-    readRoot: other => db.ref(other).once('value').then(s => s.val()),
-    writeRoot: (other, v) => db.ref(other).set(v),
-    readAll: () => db.ref(root).once('value').then(s => s.val() || {}),
     onConn(cb) { db.ref('.info/connected').on('value', s => cb(!!s.val())); }
   };
 }
@@ -1000,25 +993,6 @@ const A = {
   saveStaff() { const v = $('#s-staff').value.trim(); if (!v) return; staff = v; LS.set('staff', v); toast('名前を変更しました'); render(); },
   sound(on) { LS.set('sound', on); if (on) { unlockAudio(); beep('warn'); } render(); },
   logout() { if (!confirm('ログアウトしますか？')) return; LS.del('code'); location.reload(); },
-  // 店舗コードの変更：今のデータ（卓・キャスト・履歴・売上など）を新しいコードの店舗へ丸ごと引っ越す
-  async changeCode() {
-    const nc = ($('#s-newcode').value || '').trim(), oc = LS.get('code', '');
-    if (normCode(nc).length < 4) return toast('新しい店舗コードは4文字以上にしてください', 'warn');
-    if (normCode(nc) === normCode(oc)) return toast('今と同じ店舗コードです', 'warn');
-    const newRoot = 'stores/' + storeKey(nc);
-    try {
-      const exist = await DB.readRoot(newRoot);
-      if (exist && exist.config) return toast('そのコードにはすでに別のデータがあります。別のコードにしてください', 'warn');
-      if (!confirm(`店舗コードを変更します（新しい店舗ID ${storeId(nc)}）。\n今のデータはすべて新しいコードへ引っ越します。\n他の端末は、新しい店舗コードで入り直すまで古いデータを見たままになります。\nよろしいですか？`)) return;
-      const all = await DB.readAll(); delete all.movedAt;
-      await DB.writeRoot(newRoot, all);
-      const chk = await DB.readRoot(newRoot);
-      if (!chk || !chk.config) throw new Error('新しい店舗にデータが書き込めませんでした');
-      await DB.set('movedAt', DB.now());
-      log(null, `店舗コードを変更（新しい店舗ID ${storeId(nc)}）`);
-      LS.set('code', nc); location.reload();
-    } catch (e) { toast('変更できませんでした：' + e.message, 'over'); }
-  },
   csv() {
     const rows = [['卓', 'IN', 'OUT', '滞在', '人数', 'お客様', '案内所', '本指名', '場内指名', 'セット(分)', 'ハーフ延長(回)', '延長(回)', 'お預かり', 'メモ', '担当']];
     histList().forEach(h => rows.push([h.table, hm(h.start), hm(h.out), fmtDur(h.out - h.start), h.guests, h.customer, h.annai || '', (h.honN || []).join(' / '), (h.jonN || []).join(' / '), h.setMin, h.extH || 0, h.extF || 0, h.azu || '', h.memo || '', h.by]));
@@ -1604,10 +1578,7 @@ function viewSet() {
   <p class="help">モード：${DB.mode === 'demo' ? 'デモ（この端末のみ）' : 'Firebase リアルタイム同期'}<br>同じ「店舗コード」でログインした端末どうしで共有されます。</p>
   <p style="font-size:18px;font-weight:800;color:var(--gold);margin:6px 0">店舗ID ${storeId(LS.get('code', ''))}</p>
   <p class="help">全員の端末でこのIDが同じなら、同じ店舗のデータを見ています。違う場合は、その端末でログアウトして店舗コードを入れ直してください。</p>
-  <button class="btn wide" style="margin-top:8px" onclick="A.logout()">ログアウト（店舗コードを入れ直す）</button>
-  <div class="field" style="margin-top:14px"><label>店舗コードを変更（データはそのまま引っ越し）</label>
-    <div style="display:flex;gap:8px"><input id="s-newcode" type="text" autocomplete="off" autocapitalize="none" placeholder="新しい店舗コード（4文字以上）" style="flex:1"><button class="btn gold" onclick="A.changeCode()">変更</button></div>
-    <p class="help">変更は1台でだけ行ってください。変更後、他の端末は「ログアウト」して新しいコードで入り直してください（古いコードのままの端末には赤い案内が出ます）。</p></div>`;
+  <button class="btn wide" style="margin-top:8px" onclick="A.logout()">ログアウト（店舗コードを入れ直す）</button>`;
 }
 
 /* ============ タイマー ============ */
@@ -1655,24 +1626,25 @@ function subscribeBiz() {
 function viewLogin(err) {
   $('#app').innerHTML = `<div class="login">
     <h1>MC2</h1><p>テーブル管理 ${FIREBASE_CONFIG ? '' : '（デモモード）'}</p>
-    <div class="field"><label>店舗コード（黒服全員で同じものを使用）</label><input id="l-code" type="password" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" value="${esc(LS.get('code', ''))}" placeholder="4文字以上" inputmode="text" oninput="$('#l-id').textContent = normCode(this.value).length >= 4 ? '店舗ID ' + storeId(this.value) : ''" onkeydown="if (event.key === 'Enter') login()">
+    <div class="field"><label>店舗コード（黒服全員で同じものを使用）</label><input id="l-code" type="password" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" value="${esc(LS.get('code', ''))}" placeholder="8文字以上" oninput="$('#l-id').textContent = normCode(this.value).length >= 8 ? '店舗ID ' + storeId(this.value) : ''">
       <label style="display:flex;align-items:center;gap:6px;margin-top:6px;font-size:13px"><input type="checkbox" style="width:auto" onchange="$('#l-code').type = this.checked ? 'text' : 'password'">コードを表示</label>
       <p class="help" id="l-id" style="font-weight:700;color:var(--gold)"></p></div>
+    <div class="field"><label>あなたの名前</label><input id="l-name" value="${esc(staff)}" placeholder="例：たかし"></div>
     ${err ? `<p style="color:var(--red);font-size:13px">${esc(err)}</p>` : ''}
     <button class="btn gold wide" onclick="login()">はじめる</button>
     <p class="help" style="margin-top:14px">店舗コードは店の合言葉です。知っている人だけがデータを見られます。推測されにくいものにしてください。</p></div>`;
 }
 async function login() {
-  const code = $('#l-code').value.trim();
-  if (normCode(code).length < 4) return viewLogin('店舗コードは4文字以上にしてください');
-  LS.set('code', code);
+  const code = $('#l-code').value.trim(), name = $('#l-name').value.trim();
+  if (normCode(code).length < 8) return viewLogin('店舗コードは8文字以上にしてください');
+  if (!name) return viewLogin('名前を入力してください');
+  LS.set('code', code); LS.set('staff', name); staff = name;
   unlockAudio();
   boot();
 }
 async function boot() {
   const code = LS.get('code', '');
-  if (!code) return viewLogin();
-  if (!staff) { staff = '黒服'; }   // 名前の入力は不要（設定タブで変更できる）
+  if (!code || !staff) return viewLogin();
   $('#app').innerHTML = '<div class="login"><h1>MC2</h1><p>接続中…</p></div>';
   const root = 'stores/' + storeKey(code);
   try {
@@ -1689,8 +1661,6 @@ async function boot() {
     return viewLogin('接続できませんでした：' + e.message);
   }
   DB.onConn(ok => { online = ok; setConn(); });
-  // 店舗コードが変更された古い店舗に入った端末には、入り直しを促す
-  DB.on('movedAt', v => { if (v) { toast('店舗コードが変更されました。ログアウトして新しい店舗コードで入り直してください', 'over'); const b = $('#movedBar'); if (!b) document.body.insertAdjacentHTML('afterbegin', `<div id="movedBar" style="position:fixed;top:0;left:0;right:0;z-index:999;background:var(--red);color:#fff;font-weight:800;padding:10px;text-align:center">店舗コードが変更されました。ここは古いデータです → <button class="btn sm" onclick="A.logout()">ログアウトして入り直す</button></div>`); } });
   DB.on('sales', v => { S.sales = v || null; if (tab === 'cast') renderCastList(); if (tab === 'sales') render(); });
   DB.on('config', v => {
     if (!v) { DB.set('config', DEFAULT_CONFIG()); return; }
